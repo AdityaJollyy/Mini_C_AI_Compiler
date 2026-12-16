@@ -1,261 +1,215 @@
-# Mini-C Compiler with AI Code Generation and Fix Assistant
+# Mini-C Compiler with AI Assistant
 
-A full-stack application featuring a Mini-C compiler with AI-powered code generation and error fixing capabilities.
+A web IDE for a small subset of C ("Mini-C"). You write code in a Monaco editor, a hand-written compiler front end in Python checks it (lexer → parser → semantic analysis), and a tree-walking interpreter runs it and shows the output. If the code has errors, one click sends the code and the errors to Gemini, which returns a fixed version with every change marked by a `// FIXED:` comment. You can also describe a program in plain English and let the AI write the Mini-C code for you.
+
+---
 
 ## Features
 
-- **Mini-C Compiler**: Compiles a subset of C language using PLY (Python Lex-Yacc)
-- **AI Code Generation**: Generate Mini-C code from natural language descriptions
-- **AI Fix Assistant**: Automatically fix compilation errors with AI assistance
-- **Monaco Editor**: Professional code editor with syntax highlighting
-- **Real-time Error Display**: Structured error messages with line numbers and helpful suggestions
+- **Hand-written compiler front end** – no parser generator. A character-by-character lexer and a recursive-descent parser build an AST (abstract syntax tree, a tree that represents the program's structure).
+- **Semantic checks** – a symbol table catches undeclared variables, duplicate declarations, wrong `printf` argument counts, unsupported format specifiers (anything other than `%d` / `%i`) and division by a literal `0`.
+- **Runs your program** – when compilation succeeds, an AST interpreter executes it and returns everything `printf` printed.
+- **Clear error messages** – every error has a line number and a type: `Lexical`, `Syntax`, `Semantic`, `Runtime` or `Internal`. The parser keeps going after an error (error recovery), so you see all problems at once instead of only the first one.
+- **AI code generation** – describe what you want ("add two numbers and print the sum") and Gemini writes Mini-C code that follows the language rules.
+- **Fix with AI** – sends your code plus the compiler errors to Gemini. Fixed lines come back with `// FIXED:` comments and are highlighted in purple in the editor, and the original code is kept in a collapsible "before fix" panel so you can compare.
+- **Three-panel UI** – AI chat on the left, Monaco editor in the middle, output and errors on the right.
 
-## Supported Mini-C Language Features
+## The Mini-C language
 
-### Supported:
-- Integer declarations: `int x;` or `int x = 5;`
-- Assignments: `x = 5;` or `x = x + 2;`
-- Arithmetic operators: `+`, `-`, `*`, `/`
-- Printf statements with format specifiers:
-  - `printf("%d", x);` - print single integer
-  - `printf("%d %d", x, y);` - print multiple integers
-  - Supported format specifiers: `%d`, `%i`
-- If statements: `if (x > 5) { printf("%d", x); }`
-- Comparison operators: `<`, `>`, `<=`, `>=`, `==`, `!=`
+Mini-C programs are a flat list of statements. There is no `main()` function.
 
-### Not Supported:
-- Functions (no main(), no function definitions)
-- Loops (for, while, do-while)
-- Arrays and pointers
-- Strings (except in printf format)
-- else/switch statements
+| Supported | Example |
+| --- | --- |
+| Integer declarations (with or without a value) | `int x;` &nbsp; `int y = 10;` |
+| Assignment | `x = x + 2;` |
+| Arithmetic with brackets | `+ - * /` &nbsp; `(a + b) * 2` |
+| `if` blocks (can be nested) | `if (x > 5) { printf("%d", x); }` |
+| Comparisons | `< > <= >= == !=` |
+| `printf` with `%d` / `%i` and normal text | `printf("Sum: %d", x + y);` &nbsp; `printf("%d %d", x, y);` |
+| Comments | `// line comment` &nbsp; `/* block comment */` |
 
-## Tech Stack
+Not supported: functions (including `main`), loops (`for`, `while`, `do-while`), `else`, `switch`, arrays, pointers, `return`, negative number literals (write `0 - 5` instead of `-5`), strings outside `printf`, and types other than `int`. The lexer gives a specific message for some of these (arrays, `&`, `#include`, single quotes); the rest show up as syntax errors.
 
-### Frontend
-- React 18 (Vite)
-- Tailwind CSS
-- Monaco Editor
+## How it works
 
-### Backend
-- Python 3.11+ (FastAPI)
-- PLY (Python Lex-Yacc)
-- OpenAI SDK (configured for Gemini)
-
-## Project Structure
-
-```
-mini-c-compiler/
-├── backend/
-│   ├── main.py          # FastAPI endpoints
-│   ├── lexer.py         # PLY lexer (tokenizer)
-│   ├── parser.py        # PLY parser (YACC) with improved error messages
-│   ├── semantic.py      # Semantic analyzer with printf validation
-│   ├── ai_service.py    # Gemini AI integration via OpenAI SDK
-│   ├── requirements.txt # Python dependencies
-│   ├── .env.example     # Environment variable template
-│   └── .env             # Your API key (create this)
-└── frontend/
-    ├── src/
-    │   ├── components/
-    │   │   ├── ChatPanel.jsx    # Left panel - AI chat interface
-    │   │   ├── CodeEditor.jsx   # Center panel - Monaco editor
-    │   │   └── OutputPanel.jsx  # Right panel - errors & Fix button
-    │   ├── App.jsx              # Main app with 3-panel layout
-    │   ├── main.jsx
-    │   └── index.css            # Tailwind imports
-    ├── package.json
-    ├── vite.config.js
-    └── tailwind.config.js
+```mermaid
+flowchart LR
+    A[Monaco editor] -->|POST /compile| B[Lexer<br/>lexer.py]
+    B -->|tokens| C[Recursive-descent parser<br/>parser.py]
+    C -->|AST| D[Semantic analyzer<br/>semantic.py]
+    D -->|no errors| E[AST interpreter<br/>executor.py]
+    D -->|errors| F[Output panel]
+    E -->|printf output| F
+    F -->|Fix with AI: POST /fix| G[AI service<br/>ai_service.py]
+    H[Chat panel] -->|POST /generate| G
+    G -->|OpenAI SDK| I[(Gemini API)]
+    G -->|code| A
 ```
 
-## Setup Instructions
+1. **Lexer** (`lexer.py`) – walks the source one character at a time and produces tokens: keywords (`int`, `if`, `printf`), identifiers, numbers, strings, operators and brackets. It skips spaces and comments and tracks line numbers.
+2. **Parser** (`parser.py`) – a recursive-descent parser that turns tokens into AST nodes (`Declaration`, `Assignment`, `Printf`, `IfStatement`, `BinaryOp`, `Comparison`, `Number`, `Identifier`). Operator precedence is handled by separate levels: expression (`+ -`), term (`* /`) and factor (numbers, names, brackets). After a syntax error it skips ahead to the next safe point and keeps parsing.
+3. **Semantic analyzer** (`semantic.py`) – walks the AST with a symbol table and reports meaning errors. Errors from all phases are merged, sorted by line and de-duplicated.
+4. **Executor** (`executor.py`) – if there are no errors, it walks the AST, keeps variable values in a dictionary, evaluates expressions and collects `printf` output. A declared `int` with no value starts at `0`. Division by zero at run time is reported as a `Runtime` error.
+5. **AI service** (`ai_service.py`) – calls Gemini (`gemini-3.1-flash-lite-preview`) through the OpenAI Python SDK pointed at Gemini's OpenAI-compatible endpoint. Separate system prompts describe the Mini-C rules for generating and for fixing, and Markdown code fences are stripped from the reply.
 
-### Prerequisites
-- Python 3.11 or higher
-- Node.js 18 or higher
-- Gemini API key (for AI features)
+## Example
 
-### Backend Setup
+Input (this is also the default program in the editor):
 
-1. Navigate to the backend directory:
-   ```bash
-   cd mini-c-compiler/backend
-   ```
+```c
+int x = 10;
+int y = 20;
+int sum;
 
-2. Create a virtual environment:
-   ```bash
-   python -m venv venv
-   
-   # On Windows:
-   venv\Scripts\activate
-   
-   # On macOS/Linux:
-   source venv/bin/activate
-   ```
+sum = x + y;
 
-3. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. Create a `.env` file with your Gemini API key:
-   ```bash
-   # Copy the example file
-   copy .env.example .env   # Windows
-   cp .env.example .env     # macOS/Linux
-   
-   # Edit .env and add your API key
-   GEMINI_API_KEY=your_actual_api_key_here
-   ```
-
-5. Run the backend server:
-   ```bash
-   python main.py
-   ```
-   
-   The server will start at `http://localhost:8000`
-
-### Frontend Setup
-
-1. Navigate to the frontend directory:
-   ```bash
-   cd mini-c-compiler/frontend
-   ```
-
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-3. Run the development server:
-   ```bash
-   npm run dev
-   ```
-   
-   The app will be available at `http://localhost:5173`
-
-## API Endpoints
-
-### POST /compile
-Compile Mini-C code and return errors or success.
-
-**Request:**
-```json
-{
-  "code": "int x = 5;\nprintf(\"%d\", x);"
+if (sum > 15) {
+    printf("%d", sum);
 }
+
+printf("%d %d", x, y);
 ```
 
-**Response (Success):**
+Response from `POST /compile`:
+
 ```json
 {
   "success": true,
-  "errors": []
+  "errors": [],
+  "output": "30\n10 20"
 }
 ```
 
-**Response (Error):**
-```json
-{
-  "success": false,
-  "errors": [
-    {
-      "line": 2,
-      "type": "Syntax",
-      "message": "Missing semicolon ';' at end of statement"
-    }
-  ]
-}
+Input with mistakes:
+
+```c
+x = 5;
+int y = 3
+printf("%s", y);
 ```
 
-### POST /generate
-Generate Mini-C code from a natural language prompt.
+Some of the errors the compiler reports:
 
-**Request:**
-```json
-{
-  "prompt": "Create a program that adds two numbers and prints the sum"
-}
+```text
+Line 1  [Semantic] Variable 'x' is not declared. Add 'int x;' before using it
+Line 3  [Syntax]   Missing semicolon ';' at end of declaration
+Line 3  [Semantic] Unsupported format specifier '%s' in printf. Only %d and %i are supported
 ```
 
-**Response:**
-```json
-{
-  "code": "int x = 10;\nint y = 20;\nint sum;\nsum = x + y;\nprintf(\"%d\", sum);"
-}
+## Tech stack
+
+| Part | Tools |
+| --- | --- |
+| Backend | Python 3.11+, FastAPI, Uvicorn, Pydantic, python-dotenv |
+| Compiler | Plain Python (no external lexer or parser library) |
+| AI | OpenAI Python SDK pointed at Google Gemini's OpenAI-compatible API |
+| Frontend | React 18, Vite 5, Tailwind CSS 3, `@monaco-editor/react` |
+
+## Project structure
+
+```text
+Mini_C_AI_Compiler/
+├── backend/
+│   ├── main.py            # FastAPI app and all API routes
+│   ├── lexer.py           # Hand-written lexer (tokens + lexical errors)
+│   ├── parser.py          # AST node classes + recursive-descent parser
+│   ├── semantic.py        # Symbol table, semantic checks, Compiler class
+│   ├── executor.py        # Tree-walking interpreter that runs the AST
+│   ├── ai_service.py      # Gemini calls for code generation and fixing
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── App.jsx                    # Three-panel layout, compile call
+│   │   ├── components/ChatPanel.jsx   # AI code generation chat
+│   │   ├── components/CodeEditor.jsx  # Monaco editor, highlights // FIXED: lines
+│   │   └── components/OutputPanel.jsx # Output, errors, Fix with AI, before/after view
+│   ├── index.html
+│   ├── package.json
+│   ├── vite.config.js
+│   └── tailwind.config.js
+└── .gitignore
 ```
 
-### POST /fix
-Fix code using AI based on compiler errors.
+## Getting started
 
-**Request:**
-```json
-{
-  "code": "x = 5;",
-  "errors": "Line 1: Semantic Error - Variable 'x' is not declared"
-}
+### Prerequisites
+
+- Python 3.11 or newer
+- Node.js 18 or newer
+- A Gemini API key (only needed for the AI features; compiling and running code works without it)
+
+### 1. Backend
+
+```bash
+cd backend
+python -m venv venv
+
+# Windows
+venv\Scripts\activate
+# macOS / Linux
+source venv/bin/activate
+
+pip install -r requirements.txt
 ```
 
-**Response:**
-```json
-{
-  "fixed_code": "int x;\nx = 5;"
-}
+Create a file named `backend/.env`:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key
 ```
 
-### GET /health
-Check API health and configuration status.
+Start the API:
 
-**Response:**
-```json
-{
-  "status": "ok",
-  "compiler": "ready",
-  "ai_service": "ready",
-  "api_key_configured": true
-}
+```bash
+python main.py
 ```
 
-## Usage
+The API runs at `http://localhost:8000`. FastAPI's interactive docs are at `http://localhost:8000/docs`.
 
-1. **Generate Code**: Use the left chat panel to describe what code you want. The AI will generate valid Mini-C code.
+### 2. Frontend
 
-2. **Edit Code**: Modify the generated code in the center Monaco editor.
+In a second terminal:
 
-3. **Compile**: Click the "Compile" button to check for errors.
+```bash
+cd frontend
+npm install
+npm run dev
+```
 
-4. **Fix Errors**: If errors occur, click "Fix with AI" to automatically fix them.
+Open `http://localhost:5173`. The frontend calls the backend at `http://localhost:8000` directly, so keep the backend running on that port.
 
-## Improved Error Messages
+### Environment variables
 
-The compiler provides helpful, context-aware error messages:
+| Name | Where | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | `backend/.env` | Key for the Gemini API, used by `/generate` and `/fix` |
 
-- **Missing semicolon**: `Missing semicolon ';' at end of declaration`
-- **Undeclared variable**: `Variable 'x' is not declared. Add 'int x;' before using it`
-- **Duplicate declaration**: `Variable 'x' already declared (first declared at line 2)`
-- **Unsupported features**: `Loops ('for') are not supported in Mini-C`
-- **Printf format errors**: `printf format expects 2 argument(s), but 1 provided`
-- **Unsupported format specifiers**: `Unsupported format specifier '%s' in printf. Only %d and %i are supported`
+## API reference
 
-## Getting a Gemini API Key
+| Method | Route | What it does |
+| --- | --- | --- |
+| GET | `/` | Simple "API is running" check |
+| POST | `/compile` | Body `{ "code": "..." }`. Returns `success`, a list of `errors` (`line`, `type`, `message`) and the program `output` when it runs |
+| POST | `/generate` | Body `{ "prompt": "..." }`. Returns `{ "code": "..." }` written by Gemini |
+| POST | `/fix` | Body `{ "code": "...", "errors": "..." }`. Returns `{ "fixed_code": "..." }` with `// FIXED:` comments |
+| GET | `/sample-prompts` | A few example prompts for the generator |
+| GET | `/health` | Shows whether `GEMINI_API_KEY` is set |
 
-1. Go to [Google AI Studio](https://aistudio.google.com/app/apikey)
-2. Sign in with your Google account
-3. Create a new API key
-4. Copy the key and add it to your `backend/.env` file
+## Testing each phase on its own
 
-## Troubleshooting
+Every backend module has a small self-test. Run them from the `backend` folder:
 
-### AI features return 500 error
-- Make sure `GEMINI_API_KEY` is set in `backend/.env`
-- Verify the API key is valid at Google AI Studio
-- Check if you've exceeded your API quota
+```bash
+python lexer.py      # prints the token list for a sample program
+python parser.py     # prints the AST
+python semantic.py   # runs error cases (undeclared, duplicate, printf mismatch, ...)
+python executor.py   # runs sample programs and prints their output
+python ai_service.py # calls Gemini (needs GEMINI_API_KEY)
+```
 
-### Compiler errors not showing
-- Check that the backend server is running on port 8000
-- Verify CORS is properly configured (it's set to allow all origins by default)
+## Limitations
 
-### Frontend not connecting to backend
-- Ensure the backend is running at `http://localhost:8000`
-- Check browser console for network errors
+- Only the `int` type exists, and all variables share one global scope (a variable declared inside an `if` block is still visible after it).
+- Division uses Python's floor division (`//`), so a negative result rounds down (`(0 - 7) / 2` gives `-4`), while C rounds toward zero (`-3`).
+- The program is interpreted; no machine code or assembly is produced.
+- CORS is open to all origins, which is fine for local development only.
